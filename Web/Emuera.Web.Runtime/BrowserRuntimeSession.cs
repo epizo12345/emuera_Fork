@@ -513,6 +513,10 @@ public sealed class BrowserRuntimeSession
         finally
         {
             console.CompleteInputGeneration(process.getCurrentLine);
+            // [Emuera改修:INPUT-01] 押せるボタンが無いBINPUT/BINPUTSは永久に入力待ちになるのでエラーにする。ボタンの世代はここで確定する。
+            if (Status == BrowserRuntimeStatus.WaitingForInput && console.PendingInput is { ButtonOnly: true } buttonOnly
+                && !CurrentButtonHasInput(buttonOnly, null))
+                process.handleException(new CodeEE((buttonOnly.InputType == InputType.IntValue ? "BINPUT" : "BINPUTS") + ":選択できるボタンがありません"), process.getCurrentLine, true);
             doScriptElapsedTicks += System.Diagnostics.Stopwatch.GetElapsedTime(started).Ticks;
 #if ERB_EXECUTION_PROFILE
             GameplayTrace?.Invoke("script-complete");
@@ -520,6 +524,29 @@ public sealed class BrowserRuntimeSession
             GameplayTrace?.Invoke("next-request");
 #endif
         }
+    }
+
+    // value=nullなら値を問わず、押せるボタンがあるか。
+    bool CurrentButtonHasInput(InputRequest request, string? value)
+    {
+        long generation = console.LastButtonGeneration;
+        bool integerOnly = request.InputType == InputType.IntValue;
+        bool Match(IReadOnlyList<BrowserDisplayPart> parts)
+        {
+            foreach (BrowserDisplayPart part in parts)
+            {
+                if (part.Input is not null && part.ButtonGeneration == generation && (!integerOnly || part.IsInteger)
+                    && (value is null || (integerOnly
+                        ? long.TryParse(part.Input, NumberStyles.Integer, CultureInfo.InvariantCulture, out long a) && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long b) && a == b
+                        : part.Input == value)))
+                    return true;
+                if (part.Children is { } children && Match(children)) return true;
+            }
+            return false;
+        }
+        foreach (BrowserDisplayLine line in console.DisplayLines)
+            if (line.MaxButtonGeneration == generation && Match(line.Parts)) return true;
+        return false;
     }
 
     public void StartTitle()
@@ -639,6 +666,9 @@ public sealed class BrowserRuntimeSession
         long integerValue = 0;
         if (request.InputType == InputType.IntValue
             && !long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out integerValue))
+            return false;
+        // [Emuera改修:INPUT-01] BINPUT/BINPUTS: 今押せるボタンに無い値は表示もERB実行もせず弾く（デフォルト値は通す）。
+        if (request.ButtonOnly && !usesDefault && !CurrentButtonHasInput(request, raw))
             return false;
         if (!gate.TryConsume(request.ID, envelope, out _))
             return false;

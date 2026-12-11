@@ -969,6 +969,27 @@ if (args is ["positioned-button-flow"])
     return;
 }
 
+if (args is ["binput"])
+{
+    // BINPUT/BINPUTS accept only values of buttons that are clickable now; the default value passes; no button is a script error.
+    string root = CreateGlobalFixture("@SYSTEM_TITLE\nPRINTL [1] OLD\nPRINTBUTTON \"[1]\", 1\nPRINTBUTTON \"[2]\", 2\nPRINTL\nBINPUT\nPRINTFORML I={RESULT}\nPRINTBUTTON \"[A]\", \"A\"\nPRINTL\nBINPUTS Z\nPRINTFORML S=%RESULTS%\nBINPUT\nQUIT\n");
+    BrowserRuntimeSession runtime = await BrowserRuntimeSession.StartTitleBootstrapAsync(root, null);
+    runtime.StartTitle();
+    Equal(BrowserInputKind.Integer, runtime.PendingInput?.Kind, $"BINPUT reached: {runtime.Status} {runtime.FailureDiagnostic.ExceptionMessage}");
+    Equal(false, runtime.Submit(new(runtime.PendingInput!.RequestId, "3")), "BINPUT rejects a value with no button");
+    Equal(BrowserInputKind.Integer, runtime.PendingInput?.Kind, "BINPUT keeps waiting after a rejected value");
+    Equal(true, runtime.Submit(new(runtime.PendingInput!.RequestId, "2")), "BINPUT accepts a current button value");
+    Equal(true, runtime.Output.Contains("I=2", StringComparison.Ordinal), "BINPUT sets RESULT");
+    Equal(false, runtime.Submit(new(runtime.PendingInput!.RequestId, "1")), "BINPUTS rejects a value of an old-generation button");
+    Equal(false, runtime.Submit(new(runtime.PendingInput!.RequestId, "a")), "BINPUTS compares exactly");
+    Equal(true, runtime.Submit(new(runtime.PendingInput!.RequestId, "")), "BINPUTS accepts its default value");
+    Equal(true, runtime.Output.Contains("S=Z", StringComparison.Ordinal), "BINPUTS sets RESULTS from the default");
+    Equal(BrowserRuntimeStatus.Failed, runtime.Status, "BINPUT without any button is a script error");
+    Equal(true, runtime.Output.Contains("BINPUT:選択できるボタンがありません", StringComparison.Ordinal), $"no-button error message: {runtime.Output}");
+    Console.WriteLine("PASS WEB-BINPUT button-only input");
+    return;
+}
+
 if (args is ["vpr-part-render-refresh"])
 {
     Type? policyType = typeof(BrowserDisplayPart).Assembly.GetType("MinorShift.Emuera.Web.Runtime.BrowserPartRenderPolicy");
