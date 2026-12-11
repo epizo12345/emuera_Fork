@@ -1,5 +1,12 @@
 # Emuera Web Packager — 更新履歴
 
+## 1.0.14 — BINPUT／BINPUTS
+
+- 新しい命令`BINPUT`／`BINPUTS`に対応（MAIN版から移植）。引数とRESULT／RESULTSは`INPUT`／`INPUTS`と同じで、今押せるボタンの値だけを受け付けます。ShinEraTenseiP 0.6.3が使っており、1.0.13以前のRuntimeでは起動時にエラーになっていました。
+- ボタンに無い値や古いボタンの値は、表示もERB実行もせずに弾き、入力待ちのままにします。デフォルト値は通します。マクロの途中で弾かれた場合はマクロを止めます。
+- 押せるボタンが1つも無いときは、行番号付きのスクリプトエラーになります。
+- Runtime UX16-08-RC3-Compat113。
+
 ## 1.0.13 — ARRAYSORTLOCALE
 
 - 新しい命令`ARRAYSORTLOCALE 配列, 言語名, FORWARD|BACK, 開始, 個数`に対応（MAIN版から移植）。eraMegaten／eraTenseiの新しい版がキャラ名の並び替えに使っており、1.0.12以前のRuntimeでは読み込み時にエラーになっていました。
