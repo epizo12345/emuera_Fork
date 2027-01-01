@@ -3510,10 +3510,28 @@ internal static partial class FunctionMethodCreator
                 string filepath = filename;
                 if (!System.IO.Path.IsPathRooted(filepath))
                     filepath = Program.ContentDir + filename;
+#if WEB_RUNTIME
+                string resolved = CompatiblePath.ResolveExistingFile(filepath);
+                if (resolved is not null)
+                {
+                    img = SKImage.FromEncodedData(resolved);
+                }
+                else if (WebZipVirtualFs.TryReadAllBytes(filepath, out byte[] zipBytes))
+                {
+                    img = SKImage.FromEncodedData(zipBytes);
+                }
+                else
+                {
+                    return 0;
+                }
+                if (img is null)
+                    return 0;
+#else
                 filepath = CompatiblePath.ResolveExistingFile(filepath);
                 if (filepath is null)
                     return 0;
                 img = SKImage.FromEncodedData(filepath);
+#endif
                 if (img.Width > AbstractImage.MAX_IMAGESIZE || img.Height > AbstractImage.MAX_IMAGESIZE)
                     return 0;
                 g.GCreateFromF(img, Config.TextDrawingMode == TextDrawingMode.WINAPI);

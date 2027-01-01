@@ -54,6 +54,7 @@ globalThis.addEventListener('resize', ensureFocusedInputVisible);
 export function focusElement(elementId) {
   const active = document.activeElement;
   if (active?.closest?.('#host-toolbar details[open]')) return;
+  if (elementId === 'runtime-input' && matchMedia('(pointer: coarse)').matches) return;
   const element = document.getElementById(elementId);
   element?.focus({ preventScroll: true });
   if (elementId === 'runtime-input') ensureFocusedInputVisible();
@@ -66,15 +67,27 @@ export function waitForPaint() {
 export function positionLockedButtons(elementId) {
   const root = document.getElementById(elementId);
   if (!root) return;
+  const items = [];
   for (const part of root.querySelectorAll('.game-line > [data-locked-x]')) {
-    const line = part.parentElement;
     if (part.dataset.lockedX == null || part.dataset.lockedX === '') continue;
     const target = Number(part.dataset.lockedX);
     if (!Number.isFinite(target)) continue;
-    part.style.marginLeft = '0px';
-    const current = (part.getBoundingClientRect().left - line.getBoundingClientRect().left) / displayScale(root);
-    part.style.marginLeft = `${target - current}px`;
+    items.push({ part, line: part.parentElement, target });
   }
+  if (items.length === 0) return;
+  for (const item of items) item.part.style.marginLeft = '0px';
+  const scale = displayScale(root);
+  const lineLeftCache = new WeakMap();
+  const deltas = items.map(item => {
+    let lineLeft = lineLeftCache.get(item.line);
+    if (lineLeft === undefined) {
+      lineLeft = item.line.getBoundingClientRect().left;
+      lineLeftCache.set(item.line, lineLeft);
+    }
+    const current = (item.part.getBoundingClientRect().left - lineLeft) / scale;
+    return item.target - current;
+  });
+  for (let i = 0; i < items.length; i++) items[i].part.style.marginLeft = `${deltas[i]}px`;
 }
 
 export function installInputCompositionGuard(elementId) {
@@ -131,12 +144,14 @@ export function installOneInputGuard(elementId, keyboardHost = null) {
   screen.addEventListener('pointerdown', event => {
     const status = document.querySelector('#p1c2-status')?.dataset;
     press = { x: event.clientX, y: event.clientY, button: event.button,
+      touch: event.pointerType === 'touch',
       kind: status?.pendingKind, requestId: status?.requestId,
       sessionGeneration: status?.sessionGeneration,
       moved: false, selection: selectionSnapshot() };
   }, { capture: true });
   screen.addEventListener('pointermove', event => {
-    if (press && event.buttons && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4)
+    const threshold = press?.touch ? 14 : 4;
+    if (press && event.buttons && Math.hypot(event.clientX - press.x, event.clientY - press.y) > threshold)
       press.moved = true;
   }, { capture: true, passive: true });
   screen.addEventListener('click', () => {
@@ -202,7 +217,7 @@ export async function stageImportFiles(handleId, elementId, includeCaptureMetada
   const files = [...(document.getElementById(elementId)?.files ?? [])];
   if (files.length === 0) return null;
   if (files.length > 64) throw new Error('import件数が不正です');
-  const names = files.map(file => normalizeFilename(file.name));
+  const names = files.map(file => normalizeStageFilename(file.name));
   if (new Set(names).size !== names.length || files.some(file => file.size < 1 || file.size > 256 * 1024 * 1024)
     || files.reduce((sum, file) => sum + file.size, 0) > 512 * 1024 * 1024)
     throw new Error('保存ファイルの名前またはサイズが不正です');
@@ -242,7 +257,7 @@ export async function applyStagedImport(handleId, nonce, elementId) {
   const transfer = new DataTransfer();
   let totalBytes = 0;
   for (const entry of manifest.files) {
-    const name = normalizeFilename(entry.name);
+    const name = normalizeStageFilename(entry.name);
     const response = await cache.match(importStageKey(nonce, name));
     if (!response) throw new Error(`import stageが不足しています: ${name}`);
     const bytes = await response.blob();
@@ -357,6 +372,15 @@ export async function acquire(gameId, profileId) {
 
 function storageKey(name) { return name.startsWith('dat/') ? name.toLowerCase() : name; }
 
+function normalizeStageFilename(value) {
+  if (typeof value === 'string' && /\.zip$/i.test(value)) {
+    if (value.length === 0 || value.length > 200 || /[<>:"/\\|?*\x00-\x1f]/.test(value))
+      throw new Error(`ZIPファイル名が不正です: ${value}`);
+    return value;
+  }
+  return normalizeFilename(value);
+}
+
 function normalizeFilename(value) {
   if (typeof value !== 'string') throw new Error('保存ファイル名が不正です');
   if (value.startsWith('dat/')) {
@@ -445,7 +469,7 @@ export async function commitMutations(handleId, mutations, fault = '') {
   let transaction;
   try {
     try {
-      transaction = database.transaction(storeName, 'readwrite', { durability: 'strict' });
+      transaction = database.transaction(storeName, 'readwrite', { durability: 'relaxed' });
     } catch {
       transaction = database.transaction(storeName, 'readwrite');
     }
@@ -544,6 +568,18 @@ export async function downloadCommitted(handleId, filename = 'global.sav') {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
   return { revision: state.revision, byteLength: state.bytes.byteLength };
+}
+
+export function downloadBytes(filename, bytes, mimeType = 'application/octet-stream') {
+  const url = URL.createObjectURL(new Blob([bytes], { type: mimeType }));
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  }
 }
 
 export async function release(handleId) {

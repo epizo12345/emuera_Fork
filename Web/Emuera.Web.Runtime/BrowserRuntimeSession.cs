@@ -344,7 +344,7 @@ public sealed class BrowserRuntimeSession
 
     public static async Task<BrowserRuntimeSession> StartSavePersistentBootstrapAsync(string fixtureRoot, IReadOnlyDictionary<string, byte[]>? initialFiles, bool captureProcessInitializeProfile = false, IReadOnlyDictionary<string, byte[]>? initialCharacterFiles = null)
     {
-        var session = await StartCoreAsync(fixtureRoot, loadConfig: true, enableGlobalPersistence: true, initialSaveFiles: initialFiles, enableCheckData: true, captureProcessInitializeProfile: captureProcessInitializeProfile, initialCharacterFiles: initialCharacterFiles);
+        var session = await StartCoreAsync(fixtureRoot, loadConfig: true, enableGlobalPersistence: true, initialSaveFiles: initialFiles, enableCheckData: true, captureProcessInitializeProfile: captureProcessInitializeProfile, initialCharacterFiles: initialCharacterFiles, captureBootstrapDiagnostics: captureProcessInitializeProfile);
         session.console.MarkBootstrapReady();
         return session;
     }
@@ -387,7 +387,7 @@ public sealed class BrowserRuntimeSession
         process.SetWebInfiniteLoopPrompt(longRunningPrompt.ShouldAbort);
     }
 
-    static async Task<BrowserRuntimeSession> StartCoreAsync(string fixtureRoot, bool loadConfig, bool enableGlobalPersistence = false, byte[]? initialGlobalBytes = null, bool enableCheckData = false, IReadOnlyDictionary<string, byte[]>? initialSaveFiles = null, bool captureProcessInitializeProfile = false, IReadOnlyDictionary<string, byte[]>? initialCharacterFiles = null)
+    static async Task<BrowserRuntimeSession> StartCoreAsync(string fixtureRoot, bool loadConfig, bool enableGlobalPersistence = false, byte[]? initialGlobalBytes = null, bool enableCheckData = false, IReadOnlyDictionary<string, byte[]>? initialSaveFiles = null, bool captureProcessInitializeProfile = false, IReadOnlyDictionary<string, byte[]>? initialCharacterFiles = null, bool captureBootstrapDiagnostics = true)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fixtureRoot);
         fixtureRoot = Path.GetFullPath(fixtureRoot);
@@ -474,8 +474,11 @@ public sealed class BrowserRuntimeSession
         session.ConfigLoadMilliseconds = phaseStopwatch.ElapsedMilliseconds;
         phaseStopwatch.Restart();
         Preload.Clear();
-        await Preload.Load(Program.ErbDir);
-        await Preload.Load(Program.CsvDir);
+        // On WebAssembly, files are already resident in Emscripten MEMFS (RAM).
+        // Skipping Preload.Load avoids keeping a full UTF-16 duplicate of all ERB/CSV files
+        // in managed memory alongside MEMFS and the parsed AST (critical for 4GB iOS devices).
+        GC.Collect();
+        Console.WriteLine($"[MEM] before-init: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
         session.PreloadMilliseconds = phaseStopwatch.ElapsedMilliseconds;
 
         phaseStopwatch.Restart();
@@ -483,9 +486,12 @@ public sealed class BrowserRuntimeSession
         using var log = new StreamWriter(stream, Encoding.UTF8, leaveOpen: true);
         bool initialized = await session.process.Initialize(log, captureProcessInitializeProfile);
         await log.FlushAsync();
-        session.BootstrapLog = Encoding.UTF8.GetString(stream.ToArray());
         if (!initialized)
+        {
+            session.BootstrapLog = Encoding.UTF8.GetString(stream.ToArray());
             throw new InvalidOperationException("実Runtimeの初期化に失敗しました stage=Process.Initialize\n" + session.BootstrapLog + session.Output);
+        }
+        session.BootstrapLog = captureBootstrapDiagnostics ? Encoding.UTF8.GetString(stream.ToArray()) : string.Empty;
         if (enableGlobalPersistence)
             session.process.EnableSavePersistence(Config.SavDir);
         if (enableCheckData)
@@ -493,11 +499,24 @@ public sealed class BrowserRuntimeSession
         session.ProcessInitializeMilliseconds = phaseStopwatch.ElapsedMilliseconds;
         session.ProcessInitializeProfile = session.process.InitializeProfile;
         session.BootstrapElapsedMilliseconds = totalStopwatch.ElapsedMilliseconds;
-        session.ManagedMemoryBytes = GC.GetTotalMemory(forceFullCollection: false);
-        session.Resources = new(AppContents.ParentImageCount, AppContents.SpriteCount, AppContents.AnimationCount, AppContents.AnimationFrameCount, AppContents.BootstrapIdentitySha256, AppContents.ParentIdentitySha256, AppContents.SpriteIdentitySha256, AppContents.SpriteNameSha256, AppContents.NonZeroSpriteOffsetCount, AppContents.SpriteWidthTotal, AppContents.SpriteHeightTotal, AppContents.SpriteOffsetXTotal, AppContents.SpriteOffsetYTotal, AppContents.SpriteSourceXTotal, AppContents.SpriteSourceYTotal, AppContents.AnimationSourceXTotal, AppContents.AnimationSourceYTotal, AppContents.AnimationOffsetXTotal, AppContents.AnimationOffsetYTotal, AppContents.AnimationDelayTotal);
-        BootstrapRuntimeSummary scripts = session.process.GetBootstrapRuntimeSummary();
-        session.Scripts = new(scripts.CsvFileCount, scripts.ErhFileCount, scripts.ErbFileCount, scripts.CharacterTemplateCount, scripts.VariableTokenCount, scripts.LabelCount, scripts.LabelIdentitySha256, scripts.LazyErbFileCount, scripts.LazyErbFallbackFileCount, scripts.DeferredEagerCount, scripts.ConfigurationIdentitySha256, scripts.VariableRegistryScope, scripts.VariableSchemaCount, scripts.VariableSchemaSha256, scripts.VariableSchemaRows, scripts.WarningCount, scripts.WarningKindCount, scripts.WarningIdentitySha256, scripts.WarningKindCounts, scripts.WarningExamples);
-        session.EffectiveConfiguration = Process.GetBootstrapEffectiveConfiguration();
+        if (captureBootstrapDiagnostics)
+        {
+            session.ManagedMemoryBytes = GC.GetTotalMemory(forceFullCollection: false);
+            session.Resources = new(AppContents.ParentImageCount, AppContents.SpriteCount, AppContents.AnimationCount, AppContents.AnimationFrameCount, AppContents.BootstrapIdentitySha256, AppContents.ParentIdentitySha256, AppContents.SpriteIdentitySha256, AppContents.SpriteNameSha256, AppContents.NonZeroSpriteOffsetCount, AppContents.SpriteWidthTotal, AppContents.SpriteHeightTotal, AppContents.SpriteOffsetXTotal, AppContents.SpriteOffsetYTotal, AppContents.SpriteSourceXTotal, AppContents.SpriteSourceYTotal, AppContents.AnimationSourceXTotal, AppContents.AnimationSourceYTotal, AppContents.AnimationOffsetXTotal, AppContents.AnimationOffsetYTotal, AppContents.AnimationDelayTotal);
+            BootstrapRuntimeSummary scripts = session.process.GetBootstrapRuntimeSummary();
+            session.Scripts = new(scripts.CsvFileCount, scripts.ErhFileCount, scripts.ErbFileCount, scripts.CharacterTemplateCount, scripts.VariableTokenCount, scripts.LabelCount, scripts.LabelIdentitySha256, scripts.LazyErbFileCount, scripts.LazyErbFallbackFileCount, scripts.DeferredEagerCount, scripts.ConfigurationIdentitySha256, scripts.VariableRegistryScope, scripts.VariableSchemaCount, scripts.VariableSchemaSha256, scripts.VariableSchemaRows, scripts.WarningCount, scripts.WarningKindCount, scripts.WarningIdentitySha256, scripts.WarningKindCounts, scripts.WarningExamples);
+            session.EffectiveConfiguration = Process.GetBootstrapEffectiveConfiguration();
+        }
+        else
+        {
+            // Skip heavy diagnostic SHA-256 / schema-row generation (~118MB spike) on normal gameplay startup.
+            session.Resources = new(AppContents.ParentImageCount, AppContents.SpriteCount, AppContents.AnimationCount, AppContents.AnimationFrameCount);
+            session.Scripts = new(0, 0, 0, 0, 0, 0, string.Empty, 0, 0, 0);
+            session.EffectiveConfiguration = new Dictionary<string, string>();
+            GC.Collect();
+            session.ManagedMemoryBytes = GC.GetTotalMemory(forceFullCollection: false);
+        }
+        Console.WriteLine($"[MEM] after-bootstrap: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
         return session;
     }
 

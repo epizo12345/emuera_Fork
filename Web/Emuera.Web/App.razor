@@ -1,6 +1,7 @@
 @inject HttpClient Http
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
+@using System.IO.Compression
 @using System.Text
 @using System.Text.Json
 @using MinorShift.Emuera.Runtime.Script
@@ -65,7 +66,12 @@
                     {
                         <button id="host-message-skip-stop" type="button" @onclick="StopMessageSkip" @onclick:stopPropagation @onmousedown:stopPropagation>送りを停止</button>
                     }
+                    else
+                    {
+                        <button id="host-message-skip-start" type="button" disabled="@(!CanTriggerHostSkip)" title="右クリック / ESC 相当（次の入力待ちまで早送り）" @onclick="TriggerHostSkip" @onclick:stopPropagation @onmousedown:stopPropagation>早送り</button>
+                    }
                 </span>
+                <button id="host-numpad-toggle" type="button" class="@(showTouchNumpad ? "is-active" : string.Empty)" title="スマホ・タブレット用テンキーを表示/非表示" @onclick="ToggleTouchNumpad" @onclick:stopPropagation @onmousedown:stopPropagation>@(showTouchNumpad ? "テンキー閉" : "テンキー")</button>
                 <details id="host-key-macros" class="host-key-macros" @onkeydown:stopPropagation @onmousedown:stopPropagation @onclick:stopPropagation>
                     <summary>マクロ操作</summary>
                     <div class="host-key-macros-panel">
@@ -111,7 +117,7 @@
                         <p>冬眠などで保存したキャラdatです。通常のセーブ・globalとは別に保存します。</p>
                         <p>NativeのDAT/chara_*.datを取り込めます。メモと全キャラを検証し、確認後に同名ファイルを置き換えます。ゲームのキャラ復元はゲーム内の解凍操作で行います。</p>
                         <label for="chara-dat-import">キャラdatを取り込む（通常の入力待ちで使用）</label>
-                        <InputFile @key="characterFileSelectionVersion" id="chara-dat-import" disabled="@(!CanImportCharacterFile)" accept=".dat,application/octet-stream" OnChange="ImportCharacterFile" />
+                        <InputFile @key="characterFileSelectionVersion" id="chara-dat-import" disabled="@(!CanImportCharacterFile)" OnChange="ImportCharacterFile" />
                         <p id="chara-dat-result" role="status">@characterFileMessage</p>
                         <ul id="chara-dat-files">
                             @foreach (var file in characterFiles.Where(f => !f.Deleted))
@@ -129,18 +135,19 @@
                     <summary>セーブ管理</summary>
                     <div class="save-manager-panel">
                     <button id="close-save-panel" type="button" disabled="@importInProgress" @onclick="CloseSavePanel">閉じる</button>
+                    <button id="export-all-saves-zip" type="button" disabled="@(importInProgress || !persistedFiles.Any(file => !file.Deleted && file.Bytes is not null))" @onclick="ExportAllSavesZip">まとめてZIP書き出し</button>
                     @if (!saveManagerMode && !saveImportReadProbe)
                     {
                         <p>保存済みデータの一覧です。実行中Runtimeの未保存状態は含まれません。</p>
-                        <p>PCからの取込では安全な検証のためゲームを停止して再読込します。未保存の進行は失われます。選択後に確認します。</p>
-                        <label for="p1c3-active-import">PCからセーブを取り込む</label>
-                        <input id="p1c3-active-import" type="file" multiple disabled="@importInProgress" accept=".sav,application/octet-stream" @onchange="StageActiveImport" />
+                        <p>取込では安全な検証のためゲームを停止して再読込します。未保存の進行は失われます。選択後に確認します。</p>
+                        <label for="p1c3-active-import">セーブを取り込む（.sav / .zip）</label>
+                        <input id="p1c3-active-import" type="file" multiple disabled="@importInProgress" @onchange="StageActiveImport" />
                     }
                     else
                     {
                     <p>保存済みデータの一覧です。実行中Runtimeの未保存状態は含まれません。</p>
-                    <label for="p1c3-import">PCからセーブを取り込む</label>
-                    <InputFile id="p1c3-import" multiple disabled="@importInProgress" accept=".sav,application/octet-stream" OnChange="ImportP1C3Files" />
+                    <label for="p1c3-import">セーブを取り込む（.sav / .zip）</label>
+                    <InputFile id="p1c3-import" multiple disabled="@importInProgress" OnChange="ImportP1C3Files" />
                     }
                     @if (importInProgress)
                     {
@@ -166,7 +173,7 @@
         else if (importMode && importFormReady && session is null && error is null && !importInProgress)
         {
             <label for="p1c2-import">global.savを選択</label>
-            <InputFile id="p1c2-import" accept=".sav,application/octet-stream" OnChange="ImportP1C2Global" />
+            <InputFile id="p1c2-import" OnChange="ImportP1C2Global" />
         }
         else if (importInProgress)
         {
@@ -357,7 +364,7 @@
         @if (importMode && importFormReady && !p1c1Ready && error is null && !importInProgress)
         {
             <label for="p1c1-import">global.savを選択</label>
-            <InputFile id="p1c1-import" accept=".sav,application/octet-stream" OnChange="ImportGlobal" />
+            <InputFile id="p1c1-import" OnChange="ImportGlobal" />
         }
         else if (importMode && importInProgress)
         {
@@ -400,6 +407,40 @@
             </form>
         }
     }
+    @if (isP1C3 && !isP1C3Integration && !isP1C4Small && showTouchNumpad)
+    {
+        <section id="touch-numpad" class="touch-numpad @(touchNumpadLeft ? "is-left" : string.Empty)" aria-label="テンキー" @onclick:stopPropagation @onmousedown:stopPropagation>
+            <div class="touch-numpad-header">
+                <span class="touch-numpad-display">@TouchNumpadStatusText()</span>
+                @if (session?.MessageSkip.Active == true)
+                {
+                    <button type="button" class="touch-numpad-mini is-skip-active" title="早送りを停止" @onclick="StopMessageSkip">停止</button>
+                }
+                else
+                {
+                    <button type="button" class="touch-numpad-mini is-skip" disabled="@(!CanTriggerHostSkip)" title="右クリック / ESC 相当（早送り）" @onclick="TriggerHostSkip">早送り</button>
+                }
+                <button type="button" class="touch-numpad-mini" title="左右の配置を切り替え" @onclick="ToggleTouchNumpadSide">@(touchNumpadLeft ? "右へ" : "左へ")</button>
+                <button type="button" class="touch-numpad-mini" title="テンキーを閉じる" @onclick="ToggleTouchNumpad">×</button>
+            </div>
+            <div class="touch-numpad-grid">
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("7")'>7</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("8")'>8</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("9")'>9</button>
+                <button type="button" class="touch-numpad-key is-util" @onclick="OnTouchNumpadBackspace">BS</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("4")'>4</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("5")'>5</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("6")'>6</button>
+                <button type="button" class="touch-numpad-key is-util" @onclick="OnTouchNumpadClear">C</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("1")'>1</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("2")'>2</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("3")'>3</button>
+                <button type="button" class="touch-numpad-key is-enter" @onclick="OnTouchNumpadEnter">Enter</button>
+                <button type="button" class="touch-numpad-key" @onclick='() => OnTouchNumpadChar("-")'>-</button>
+                <button type="button" class="touch-numpad-key is-zero" @onclick='() => OnTouchNumpadChar("0")'>0</button>
+            </div>
+        </section>
+    }
 </main>
 
 @code {
@@ -413,6 +454,8 @@
     string hostStatus = string.Empty;
     bool hostStatusBusy;
     bool hostStatusError;
+    bool showTouchNumpad;
+    bool touchNumpadLeft;
     bool saveImportTitlePending;
     bool saveImportHandoffPending;
     bool saveImportCancellationHandoffPending;
@@ -500,6 +543,11 @@
     DotNetObjectReference<App>? displayWindowReference;
     readonly BrowserDisplayWindowState displayWindow = new();
     BrowserRuntimeSession? displayWindowSession;
+    bool loggedFirstRender;
+    long lastLoggedRenderRequestId = -1;
+    int lastLoggedRenderLines = -1;
+    int lastLoggedStepLines = -1;
+    bool isLowMemoryIos;
     bool displayWindowAttached;
     int displayWindowScrollCount;
     int displayWindowMeasureCount;
@@ -884,7 +932,7 @@
             string? target = focusPrompt is { Kind: BrowserInputKind.String or BrowserInputKind.Integer, OneInput: true }
                 ? "game-screen"
                 : focusPrompt.Kind is BrowserInputKind.Integer or BrowserInputKind.String
-                ? "runtime-input"
+                ? (isLowMemoryIos ? null : "runtime-input")
                 : focusPrompt.Kind is BrowserInputKind.Enter or BrowserInputKind.AnyKey or BrowserInputKind.MouseKey ? "game-screen" : null;
             if (target is not null)
             {
@@ -903,6 +951,21 @@
         }
         if (isP1C2 && storeModule is not null)
             await storeModule.InvokeVoidAsync("positionLockedButtons", "game-screen");
+        if (session is not null && !loggedFirstRender)
+        {
+            loggedFirstRender = true;
+            Console.WriteLine($"[MEM] after-first-render: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+        }
+        if (session?.PendingInput is { } renderedPrompt && renderedPrompt.RequestId != lastLoggedRenderRequestId)
+        {
+            lastLoggedRenderRequestId = renderedPrompt.RequestId;
+            int lineCount = session.DisplayLines.Count;
+            if (lineCount != lastLoggedRenderLines || renderedPrompt.RequestId <= 2)
+            {
+                lastLoggedRenderLines = lineCount;
+                Console.WriteLine($"[MEM] render-end: req={renderedPrompt.RequestId} lines={lineCount} mem={GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+            }
+        }
         if (IsDisplayWindowMode && displayWindowModule is not null
             && session?.PendingInput is { Kind: BrowserInputKind.String, OneInput: true, TimeLimit: <= 0, TimedInputName: null or "" } movementPrompt)
             await displayWindowModule.InvokeVoidAsync("oneInputPresentation", session.SessionGeneration, movementPrompt.RequestId, true);
@@ -1731,6 +1794,8 @@
             BrowserRuntimeSession.ReleaseBootstrapResources();
             // The replacement bootstrap allocates another full real-data graph before AOT GC would reclaim the old one.
             _ = GC.GetTotalMemory(forceFullCollection: true);
+            // Non-lazy ERB files are freed from MEMFS after parsing to save RAM; restore packs if replacing.
+            await InstallP1BData(p1c1Root);
         }
         await RecordStartupProfilePhaseAsync("outgoing-runtime-release-and-existing-gc", outgoingReleaseTimer,
             new { replacingRuntime = replacing, forcedCollection = replacing });
@@ -1765,7 +1830,9 @@
         SetDiagnosticStage("title-script-start");
         titleBootstrapInProgress = true;
         var titleScriptTimer = startupImportProfileEnabled ? System.Diagnostics.Stopwatch.StartNew() : null;
+        Console.WriteLine($"[MEM] before-start-title: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
         session.StartTitle();
+        Console.WriteLine($"[MEM] after-start-title: status={session.Status} mem={GC.GetTotalMemory(false) / (1024 * 1024)}MB");
         await RecordStartupProfilePhaseAsync("title-script-execution", titleScriptTimer,
             new { calls = session.DoScriptCallCount, elapsedDoScriptMilliseconds = session.DoScriptElapsedMilliseconds }, "inclusive");
         if (captureR3R3RawHtml)
@@ -1773,6 +1840,7 @@
         SetDiagnosticStage("title-script-end");
         var inputReadyTimer = startupImportProfileEnabled ? System.Diagnostics.Stopwatch.StartNew() : null;
         await AdvanceP1C2();
+        Console.WriteLine($"[MEM] after-advance-p1c2: status={session.Status} lines={session.DisplayLines.Count} mem={GC.GetTotalMemory(false) / (1024 * 1024)}MB");
         await RecordStartupProfilePhaseAsync("title-input-ready-state-transition", inputReadyTimer,
             new { titleInputReady = p1c2Ready, physicalPaintGuaranteed = false });
         await SaveStartupProfilePageSummaryAsync();
@@ -1823,6 +1891,7 @@
                         durability = committed.Durability;
                         persistenceState = "committed";
                     });
+                    Console.WriteLine($"[MEM] after-drain: status={session.Status} mem={GC.GetTotalMemory(false) / (1024 * 1024)}MB");
                 }
             }
             catch (Exception ex)
@@ -1926,6 +1995,12 @@
         }
         if (isP1C3Integration && session.PendingInput is not null)
             SetDiagnosticStage($"integration-{integrationAction}-ready");
+        int stepLineCount = session.DisplayLines.Count;
+        if (stepLineCount != lastLoggedStepLines || (session.PendingInput?.RequestId ?? 0) <= 2)
+        {
+            lastLoggedStepLines = stepLineCount;
+            Console.WriteLine($"[MEM] step-end: status={session.Status} req={session.PendingInput?.RequestId} lines={stepLineCount} mem={GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+        }
         SchedulePrimitiveTimeout();
         ScheduleAnimationRefresh();
         keyboardInput.Revalidate(session.PendingInput, session.SessionGeneration);
@@ -2149,6 +2224,86 @@
     Task SubmitP1C2TextWithSkip() => SubmitP1C2TextCore(startMessageSkip: true);
 
     Task StartMessageSkip() => SubmitP1C2TextCore(startMessageSkip: true, forceEmpty: true);
+
+    bool CanTriggerHostSkip =>
+        dataReady && !macroActive && session is { IsFailed: false, Status: not BrowserRuntimeStatus.Persisting }
+        && session.PendingInput is { } prompt
+        && (prompt.Kind == BrowserInputKind.MouseKey
+            || (prompt.Kind is BrowserInputKind.Enter or BrowserInputKind.AnyKey && !prompt.StopMessageSkip));
+
+    async Task TriggerHostSkip()
+    {
+        if (!CanTriggerHostSkip || session?.PendingInput is not { } prompt) return;
+        if (prompt.Kind == BrowserInputKind.MouseKey)
+        {
+            PointerContext pointer = await ReadPointerContext();
+            if (!session.SubmitPrimitive(new(prompt.RequestId, BrowserPrimitiveInputKind.Click,
+                Code: MouseCode(2), X: pointer.X, Y: pointer.Y, ButtonIsInteger: false,
+                SessionGeneration: session.SessionGeneration, DisplayGeneration: session.DisplayGeneration)))
+                return;
+            SetDiagnosticStage("mousekey-click");
+            await AdvanceP1C2();
+            return;
+        }
+        await StartMessageSkip();
+    }
+
+    void ToggleTouchNumpad() => showTouchNumpad = !showTouchNumpad;
+    void ToggleTouchNumpadSide() => touchNumpadLeft = !touchNumpadLeft;
+
+    string TouchNumpadStatusText()
+    {
+        if (!string.IsNullOrEmpty(input)) return input;
+        if (session?.PendingInput is { OneInput: true }) return "1文字入力（即送信）";
+        if (session?.PendingInput?.Kind is BrowserInputKind.Enter or BrowserInputKind.AnyKey or BrowserInputKind.MouseKey) return "Enterで送り";
+        return "入力待ち";
+    }
+
+    async Task OnTouchNumpadChar(string ch)
+    {
+        if (!dataReady || importInProgress || macroActive || session?.PendingInput is not { } pending) return;
+        if (pending.Kind == BrowserInputKind.AnyKey)
+        {
+            await SubmitP1C2TextCore(startMessageSkip: false, forceEmpty: true);
+            return;
+        }
+        if (pending is { Kind: BrowserInputKind.String or BrowserInputKind.Integer, OneInput: true })
+        {
+            await SubmitP1C2TextCore(startMessageSkip: false, directValue: ch);
+            return;
+        }
+        if (pending.Kind == BrowserInputKind.MouseKey)
+        {
+            await SubmitPrimitiveKeyCore(new KeyboardEventArgs { Key = ch, Code = ch == "-" ? "Minus" : "Digit" + ch });
+            return;
+        }
+        if (pending.Kind is BrowserInputKind.Integer or BrowserInputKind.String)
+            input = (input ?? string.Empty) + ch;
+    }
+
+    async Task OnTouchNumpadEnter()
+    {
+        if (!dataReady || importInProgress || macroActive || session?.PendingInput is not { } pending) return;
+        if (pending.Kind == BrowserInputKind.MouseKey)
+        {
+            await SubmitPrimitiveKeyCore(new KeyboardEventArgs { Key = "Enter", Code = "Enter" });
+            return;
+        }
+        if (pending.Kind is BrowserInputKind.Enter or BrowserInputKind.AnyKey
+            || pending is { Kind: BrowserInputKind.String or BrowserInputKind.Integer, OneInput: true })
+        {
+            await SubmitP1C2TextCore(startMessageSkip: false, forceEmpty: true);
+            return;
+        }
+        await SubmitP1C2Text();
+    }
+
+    void OnTouchNumpadBackspace()
+    {
+        if (!string.IsNullOrEmpty(input)) input = input[..^1];
+    }
+
+    void OnTouchNumpadClear() => input = string.Empty;
 
     async Task SubmitP1C2Macro(string macroText)
     {
@@ -2756,6 +2911,7 @@
             runtimeFailureDiagnostic = null;
             p1c2Ready = false;
             displayWindowSession = null;
+            displayWindow.Reset();
             titleBootstrapInProgress = true;
             titleReturnPending = true;
             await SetHostStatusAsync("タイトルを起動しています…");
@@ -2889,11 +3045,48 @@
             {
                 foreach (IBrowserFile file in selected)
                 {
-                    string logicalFilename = NormalizeImportedSaveFilename(file.Name);
-                    if (!imported.TryAdd(logicalFilename, []))
-                        throw new InvalidDataException($"同じ保存番号が重複しています: {logicalFilename}");
+                    if (file.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (file.Size is <= 0 or > maxFileBytes)
+                            throw new InvalidDataException($"ZIPファイルのサイズが不正です: {file.Name}");
+                        SetSaveImportStage("save-import-open-stream-start");
+                        using Stream zipInput = file.OpenReadStream(maxFileBytes);
+                        SetSaveImportStage("save-import-open-stream-end");
+                        using var zipMemory = new MemoryStream((int)file.Size);
+                        SetSaveImportStage("save-import-copy-start");
+                        await zipInput.CopyToAsync(zipMemory);
+                        SetSaveImportStage("save-import-copy-end");
+                        zipMemory.Position = 0;
+                        int extractedSavCount = 0;
+                        using var archive = new ZipArchive(zipMemory, ZipArchiveMode.Read);
+                        foreach (ZipArchiveEntry entry in archive.Entries)
+                        {
+                            if (string.IsNullOrEmpty(entry.Name) || entry.FullName.EndsWith('/')) continue;
+                            if (entry.FullName.StartsWith("__MACOSX/", StringComparison.OrdinalIgnoreCase) || entry.Name.StartsWith("._", StringComparison.Ordinal)) continue;
+                            if (!entry.Name.EndsWith(".sav", StringComparison.OrdinalIgnoreCase)) continue;
+                            string logicalFilename = NormalizeImportedSaveFilename(entry.Name);
+                            if (!imported.TryAdd(logicalFilename, []))
+                                throw new InvalidDataException($"同じ保存番号が重複しています: {logicalFilename}");
+                            if (entry.Length is <= 0 or > maxFileBytes)
+                                throw new InvalidDataException($"保存ファイルのサイズが不正です: {logicalFilename}");
+                            if (saveImportBytesRead + entry.Length > maxTotalBytes)
+                                throw new InvalidDataException("import件数または総量が不正です");
+                            using Stream entryStream = entry.Open();
+                            using var entryMemory = new MemoryStream((int)entry.Length);
+                            await entryStream.CopyToAsync(entryMemory);
+                            saveImportBytesRead += entryMemory.Length;
+                            imported[logicalFilename] = entryMemory.ToArray();
+                            extractedSavCount++;
+                        }
+                        if (extractedSavCount == 0)
+                            throw new InvalidDataException($"ZIP内に取り込める .sav ファイルがありません: {file.Name}");
+                        continue;
+                    }
+                    string logicalFilenameDirect = NormalizeImportedSaveFilename(file.Name);
+                    if (!imported.TryAdd(logicalFilenameDirect, []))
+                        throw new InvalidDataException($"同じ保存番号が重複しています: {logicalFilenameDirect}");
                     if (file.Size is <= 0 or > maxFileBytes)
-                        throw new InvalidDataException($"保存ファイルのサイズが不正です: {logicalFilename}");
+                        throw new InvalidDataException($"保存ファイルのサイズが不正です: {logicalFilenameDirect}");
                     SetSaveImportStage("save-import-open-stream-start");
                     using Stream inputStream = file.OpenReadStream(maxFileBytes);
                     SetSaveImportStage("save-import-open-stream-end");
@@ -2902,7 +3095,7 @@
                     await inputStream.CopyToAsync(memory);
                     saveImportBytesRead += memory.Length;
                     SetSaveImportStage("save-import-copy-end");
-                    imported[logicalFilename] = memory.ToArray();
+                    imported[logicalFilenameDirect] = memory.ToArray();
                 }
             }
             finally
@@ -3383,6 +3576,30 @@
         await storeModule.InvokeVoidAsync("downloadCommitted", storeHandle, logicalFilename);
     }
 
+    async Task ExportAllSavesZip()
+    {
+        if (storeModule is null || storeHandle is null || importInProgress) return;
+        Dictionary<string, byte[]> files = CurrentSaveFiles();
+        if (files.Count == 0)
+        {
+            saveManagementMessage = "書き出せる保存データがありません。";
+            return;
+        }
+        using var ms = new MemoryStream();
+        using (var archive = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            foreach ((string name, byte[] bytes) in files.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                ZipArchiveEntry entry = archive.CreateEntry(name, CompressionLevel.Optimal);
+                using Stream entryStream = entry.Open();
+                await entryStream.WriteAsync(bytes);
+            }
+        }
+        string zipName = $"ShinEraTenseiP-saves-{DateTime.Now:yyyyMMdd-HHmmss}.zip";
+        await storeModule.InvokeVoidAsync("downloadBytes", zipName, ms.ToArray(), "application/zip");
+        saveManagementMessage = $"{files.Count}件の保存データを {zipName} に書き出しました。";
+    }
+
     Dictionary<string, byte[]> CurrentSaveFiles() => persistedFiles
         .Where(file => !file.Deleted && file.Bytes is not null)
         .ToDictionary(file => file.LogicalFilename, file => file.Bytes!, StringComparer.OrdinalIgnoreCase);
@@ -3602,6 +3819,10 @@
         AddStartupDuration("packageCacheModuleImport", cacheModuleImport.ElapsedMilliseconds);
         Directory.CreateDirectory(root);
         Directory.CreateDirectory(downloads);
+        Directory.CreateDirectory(Path.Combine(root, "ERB"));
+        MinorShift.Emuera.Runtime.Utils.WebZipVirtualFs.Clear();
+        isLowMemoryIos = await packageCacheModule.InvokeAsync<bool>("isLowMemoryIos");
+        MinorShift.Emuera.Runtime.Utils.WebZipVirtualFs.LowMemoryMode = isLowMemoryIos;
 
         foreach (string pack in manifest.Files.Select(file => file.Pack).Distinct(StringComparer.Ordinal))
         {
@@ -3640,12 +3861,28 @@
 
                     progress = $"{pack}を展開中です…";
                     var extract = System.Diagnostics.Stopwatch.StartNew();
-                    await using FileStream archive = File.OpenRead(archivePath);
-                    var diagnostics = dataPrepBreakdownEnabled ? new DataPackageExtractionDiagnostics() : null;
-                    DataPackageExtractionResult result = await DataPackageExtractor.ExtractPackAsync(archive, pack, root, packageIndex, manifest.TotalSize, extractedBytes, diagnostics: diagnostics);
-                    if (diagnostics is not null) dataPrepPackBreakdown!.Add(new { pack, diagnostics });
-                    extractedBytes += result.BytesWritten;
-                    packageLookups += result.LookupCount;
+                    if (pack.StartsWith("erb-", StringComparison.OrdinalIgnoreCase)
+                        || (isLowMemoryIos && pack.StartsWith("face-", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        string zipsDir = Path.Combine(root, ".zips");
+                        Directory.CreateDirectory(zipsDir);
+                        string persistentZipPath = Path.Combine(zipsDir, pack);
+                        File.Move(archivePath, persistentZipPath, overwrite: true);
+                        MinorShift.Emuera.Runtime.Utils.WebZipVirtualFs.RegisterZip(root, persistentZipPath, out long zipBytes, out int zipCount);
+                        extractedBytes += zipBytes;
+                        packageLookups += zipCount;
+                        if (pack.StartsWith("face-", StringComparison.OrdinalIgnoreCase))
+                            Console.WriteLine($"[MEM] registered {pack} in WebZipVirtualFs ({zipCount} files)");
+                    }
+                    else
+                    {
+                        await using FileStream archive = File.OpenRead(archivePath);
+                        var diagnostics = dataPrepBreakdownEnabled ? new DataPackageExtractionDiagnostics() : null;
+                        DataPackageExtractionResult result = await DataPackageExtractor.ExtractPackAsync(archive, pack, root, packageIndex, manifest.TotalSize, extractedBytes, diagnostics: diagnostics);
+                        if (diagnostics is not null) dataPrepPackBreakdown!.Add(new { pack, diagnostics });
+                        extractedBytes += result.BytesWritten;
+                        packageLookups += result.LookupCount;
+                    }
                     extractMilliseconds += extract.ElapsedMilliseconds;
                     AddStartupDuration("zipExtractShaValidateAndRuntimeFsPopulate", extract.ElapsedMilliseconds);
                     extracted = true;
@@ -3664,6 +3901,7 @@
             }
             if (!extracted)
                 throw new InvalidDataException($"packageを展開できません: {pack}");
+            if (isLowMemoryIos) GC.Collect();
         }
         if (extractedBytes != manifest.TotalSize || packageLookups != manifest.Files.Count)
             throw new InvalidDataException($"展開結果がmanifestと一致しません: bytes={extractedBytes}, lookups={packageLookups}");
@@ -3676,6 +3914,8 @@
         packageCacheQuota = reconciled.Quota;
         if (packageCachePersistent) packageCacheState = reconciled.Persisted ? "ready-protected" : "ready";
         if (startupImportProfileEnabled) dataPreparationAllocatedBytes = GC.GetTotalAllocatedBytes() - allocationStart;
+        GC.Collect();
+        Console.WriteLine($"[MEM] after-p1b-extract: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
     }
 
     static string PackageIdentity(DataPackageManifest manifest, string pack)

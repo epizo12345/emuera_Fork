@@ -81,3 +81,7 @@ export async function inspect(gameId, manifestVersion, pack, identity) {
   const entry = await (await cache()).match(keyFor(gameId, manifestVersion, pack, identity));
   return { exists: !!entry, byteLength: Number(entry?.headers.get('content-length') ?? -1) };
 }
+
+export function isLowMemoryIos() {
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent);
+}

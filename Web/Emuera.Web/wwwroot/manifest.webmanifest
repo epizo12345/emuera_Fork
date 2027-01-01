@@ -1,0 +1,9 @@
+{
+  "name": "Emuera Web",
+  "short_name": "EmueraWeb",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#111111",
+  "theme_color": "#111111"
+}

@@ -124,3 +124,66 @@ input { flex: 1; min-width: 12rem; }
   .production-shell .host-status:not([hidden]) { position: relative; order: 1; left: auto; top: auto; transform: none; width: 100%; max-width: 100%; }
   .host-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+#host-numpad-toggle.is-active { background: #1d4e78; border-color: #5bb7ff; color: #fff; }
+.touch-numpad { position: fixed; right: 12px; bottom: 12px; z-index: 50; box-sizing: border-box; width: min(272px, calc(100vw - 24px)); padding: 8px; border: 1px solid #666; border-radius: 10px; background: rgba(18, 20, 24, 0.90); backdrop-filter: blur(4px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65); touch-action: manipulation; user-select: none; }
+.touch-numpad.is-left { right: auto; left: 12px; }
+.touch-numpad-header { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.touch-numpad-display { flex: 1 1 auto; min-width: 0; padding: 3px 8px; border: 1px solid #444; border-radius: 4px; background: #0c0e12; color: #e8eef5; font: 14px/1.3 "ＭＳ ゴシック", "MS Gothic", monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.touch-numpad-mini { flex: 0 0 auto; padding: 3px 8px; font-size: 12px; border: 1px solid #555; border-radius: 4px; background: #2a2d34; color: #eee; cursor: pointer; touch-action: manipulation; }
+.touch-numpad-mini.is-skip { background: #3b2f1e; border-color: #9e7438; color: #ffe6b8; }
+.touch-numpad-mini.is-skip:disabled { opacity: 0.4; cursor: not-allowed; }
+.touch-numpad-mini.is-skip-active { background: #6b2424; border-color: #e07070; color: #fff; font-weight: 700; }
+.touch-numpad-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.touch-numpad-key { min-height: 48px; padding: 6px 4px; font-size: 18px; font-weight: 700; border: 1px solid #555; border-radius: 6px; background: #2a2d34; color: #f5f5f5; cursor: pointer; touch-action: manipulation; }
+.touch-numpad-key:active { background: #444a56; transform: scale(0.97); }
+.touch-numpad-key.is-zero { grid-column: span 2; }
+.touch-numpad-key.is-enter { grid-row: span 2; background: #1d5b3a; border-color: #3da36b; color: #fff; font-size: 16px; }
+.touch-numpad-key.is-enter:active { background: #27784d; }
+.touch-numpad-key.is-util { background: #3a2f2f; border-color: #6b5252; font-size: 15px; }
+@media (max-height: 480px) {
+  .touch-numpad { width: 244px; padding: 6px; right: 8px; bottom: 8px; }
+  .touch-numpad.is-left { left: 8px; }
+  .touch-numpad-grid { gap: 4px; }
+  .touch-numpad-key { min-height: 38px; font-size: 16px; }
+}
+.host-toolbar button:not(.host-macro-stop):not(.is-active),
+.save-manager-panel button,
+.host-key-macros-panel button,
+.runtime-continue button,
+.game-input-form button,
+input[type="file"]::file-selector-button {
+  background: #2b2b2b;
+  color: #f2f2f2;
+  border: 1px solid #666;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.host-toolbar button:not(.host-macro-stop):not(.is-active):hover,
+.save-manager-panel button:hover,
+.host-key-macros-panel button:hover,
+.runtime-continue button:hover,
+.game-input-form button:hover,
+input[type="file"]::file-selector-button:hover {
+  background: #3d3d3d;
+  border-color: #888;
+}
+.host-toolbar button:disabled,
+.save-manager-panel button:disabled,
+.host-key-macros-panel button:disabled,
+.runtime-continue button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#game-screen,
+.game-button {
+  touch-action: manipulation;
+}
+@media (pointer: coarse), (max-width: 900px) {
+  .production-shell #runtime-input {
+    font-size: 16px;
+  }
+  .production-shell .host-toolbar button {
+    min-height: 28px;
+    padding: 3px 8px;
+  }
+}

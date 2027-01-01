@@ -17,8 +17,8 @@ internal abstract class AbstractImage : IDisposable
     internal bool HasBitmapStorage => bitmap != null;
     protected SKCanvas canvas;
 
-    internal int PixelWidth => Image?.Width ?? Bitmap?.Width ?? 0;
-    internal int PixelHeight => Image?.Height ?? Bitmap?.Height ?? 0;
+    internal virtual int PixelWidth => Image?.Width ?? Bitmap?.Width ?? 0;
+    internal virtual int PixelHeight => Image?.Height ?? Bitmap?.Height ?? 0;
 
     internal SKColor GetPixelReadOnly(int x, int y)
     {

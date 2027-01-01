@@ -216,13 +216,8 @@ static class AppContents
     internal static int AnimationFrameCount => imageDictionary.Values.OfType<SpriteAnime>().Sum(value => value.FrameCount);
     static string[] BootstrapParentRows => resourceDic.Select(pair =>
     {
-#if WEB_RUNTIME
-        int width = pair.Value.Image?.Width ?? 0;
-        int height = pair.Value.Image?.Height ?? 0;
-#else
         int width = pair.Value.PixelWidth;
         int height = pair.Value.PixelHeight;
-#endif
         return $"P\t{Path.GetRelativePath(Program.ContentDir, pair.Key).Replace('\\', '/')}\t{width}\t{height}";
     }).ToArray();
     static string NormalizeResourcePath(string path) => string.IsNullOrEmpty(path)
@@ -369,7 +364,40 @@ static class AppContents
         if (!resourceDic.TryGetValue(parentName, out AbstractImage value))
         {
             string filepath = parentName;
-
+            ConstImage img = new(parentName);
+#if WEB_RUNTIME
+            SKCodec codec = null;
+            SKData zipData = null;
+            try
+            {
+                if (MinorShift.Emuera.Runtime.Utils.WebZipVirtualFs.TryReadAllBytes(filepath, out byte[] zipBytes))
+                {
+                    zipData = SKData.CreateCopy(zipBytes);
+                    codec = SKCodec.Create(zipData);
+                }
+                else
+                {
+                    codec = SKCodec.Create(filepath);
+                }
+                if (codec == null)
+                {
+                    ParserMediator.Warn(string.Format(LocalizationManager.Error.FailedLoadFile, arg2), sp, 1);
+                    return null;
+                }
+                int imgWidth = codec.Info.Width;
+                int imgHeight = codec.Info.Height;
+                if (imgWidth > AbstractImage.MAX_IMAGESIZE || imgHeight > AbstractImage.MAX_IMAGESIZE)
+                {
+                    ParserMediator.Warn(string.Format(LocalizationManager.Error.TooLargeImageFile, AbstractImage.MAX_IMAGESIZE.ToString(), arg2), sp, 1);
+                }
+                img.CreateLazy(filepath, imgWidth, imgHeight);
+            }
+            finally
+            {
+                codec?.Dispose();
+                zipData?.Dispose();
+            }
+#else
             var skImage = SKImage.FromEncodedData(filepath);
             if (skImage == null)
             {
@@ -384,8 +412,8 @@ static class AppContents
                 ParserMediator.Warn(string.Format(LocalizationManager.Error.TooLargeImageFile, AbstractImage.MAX_IMAGESIZE.ToString(), arg2), sp, 1);
                 //return null;
             }
-            ConstImage img = new(parentName);
             img.CreateFrom(skImage);
+#endif
             if (!img.IsCreated)
             {
                 ParserMediator.Warn(string.Format(LocalizationManager.Error.FailedCreateResource, arg2), sp, 1);
@@ -400,7 +428,7 @@ static class AppContents
             ParserMediator.Warn(string.Format(LocalizationManager.Error.SpriteCreateFromFailedResource, arg2), sp, 1);
             return null;
         }
-        var rect = new Rectangle(new Point(0, 0), new Size(parentImage.Image.Width, parentImage.Image.Height));
+        var rect = new Rectangle(new Point(0, 0), new Size(parentImage.PixelWidth, parentImage.PixelHeight));
         Point pos = new();
         int delay = 1000;
         //name,parentname, x,y,w,h ,offset_x,offset_y, delayTime
@@ -418,7 +446,7 @@ static class AppContents
                     ParserMediator.Warn(string.Format(LocalizationManager.Error.SpriteSizeIsNegatibe, name), sp, 1);
                     return null;
                 }
-                if (!rect.IntersectsWith(new Rectangle(0, 0, parentImage.Image.Width, parentImage.Image.Height)))
+                if (!rect.IntersectsWith(new Rectangle(0, 0, parentImage.PixelWidth, parentImage.PixelHeight)))
                 {
                     ParserMediator.Warn(string.Format(LocalizationManager.Error.OoRParentImage, name), sp, 1);
                     return null;

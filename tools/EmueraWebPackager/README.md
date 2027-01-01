@@ -1,6 +1,10 @@
 # Emuera Web Packager — 開発者向け
 
-現行ソースはversion 1.0.14です。新しい命令`BINPUT`／`BINPUTS`（今押せるボタンの値だけ受け付ける入力）に対応しました。1.0.13の`ARRAYSORTLOCALE`、1.0.12の位置指定DIVボタン修正と、1.0.11で追加した、package内のPNGを中身だけWebPへ変換するオプション（ファイル名は.pngのまま）、itch.ioでは使われない`.br`／`.gz`を出力しないオプションも維持しています。利用者の操作は[使い方](使い方.md)、package形式は[Web版パッケージ仕様](../../プロジェクト資料/Web版/03_ゲームデータパッケージ仕様.md)を参照してください。
+現行ソースはversion 1.0.14ベース（`web/p1a-browser-runtime` ブランチ開発版）です。1.0.14の`BINPUT`／`BINPUTS`、1.0.13の`ARRAYSORTLOCALE`、1.0.12の位置指定DIVボタン修正、1.0.11のWebP変換・`.br`/`.gz`除外オプションに加えて、以下のWebランタイム／UI改善を取り込んでいます。利用者の操作やCloudflare R2 + Worker 0円公開手順は[使い方](使い方.md)、package形式は[Web版パッケージ仕様](../../プロジェクト資料/Web版/03_ゲームデータパッケージ仕様.md)を参照してください。
+
+- **省メモリ化と起動・遷移修正**: `WebZipVirtualFs` のストリーミング読み込み（単一パス `BuildLazyIndex`・`LowMemoryMode` によるPC向けGC抑制）、`{ ... }` 継続行を跨ぐ関数スライス切り出しバグ修正、`display-window.js` の `ResizeObserver` 同期＋タイトル復帰時の表示領域リセット修正。
+- **操作UI追加**: ツールバー「早送り」（右クリック／ESC相当）、ON/OFF切替式の大型フローティングテンキー（`0`〜`9`・`Enter`・`BS`・`C`・`-`・左右配置切替・ヘッダー早送り・`ONEINPUT`即送信）、および「セーブ管理」のまとめてZIP書き出し／ZIPのまま一括取り込み（iPad向けファイル選択緩和）。
+- **フロントエンド最適化の本体統合**: ダークボタン視認性、タッチドラッグ閾値緩和（`4px → 14px`）、`positionLockedButtons` バッチ計測、IndexedDB `durability: 'relaxed'`、`MutationObserver` の `rAF` 集約、汎用PWAマニフェストを `Web/Emuera.Web/wwwroot/` へ統合。
 
 1.0.14はRuntime UX16-08-RC3-Compat113を同梱します。1.0.13はRuntime UX16-08-RC3-Compat112を同梱します。1.0.12はRuntime UX16-08-RC3-Compat111を同梱します。1.0.11は1.0.10と同じRuntime UX16-08-RC3-Compat110を同梱します。1.0.10はRuntime UX16-08-RC3-Compat110を同梱し、1.0.9の機能（GETKEY修正を含む）を維持し、「ＭＳ ゴシック」「MS Gothic」指定をBIZ UDゴシック（OFL）で代替できるようにしました。端末にMS Gothicがある場合はそれを優先します。
 
@@ -41,9 +45,11 @@ GUIを開かず同じ生成処理を実行する場合は、ZIPを展開した�
 - 通常登録はブラウザのlocalStorageへ自動保存し、origin・gameId・profileIdごとに分かれます。失敗時は未保存を表示します。ブラウザ間や公開先の移動にはmacro.txtの書出・読込を使えます。
 - **セーブデータの書き出しにはマクロは含まれません。** セーブ管理とは別にmacro.txtを保存してください。個人macro.txt・セーブ・登録内容を配布物へ含めないでください。Packagerの既存入力収集はData/macro.txtを含め得るため、配布用ゲーム入力には個人ファイルを置かないでください。
 
-## Release一式
+## Release一式と配信構成
 
 Packagerの配布はGitHub Releasesへruntime-template付きZIPを添付する方針です。EXE単体では起動できないためZIP全体を使います。ShinEra本体やゲームデータは付属せず、利用者が自分のゲームフォルダを別途選択します。公開済み[1.0.4 Release](https://github.com/epizo12345/emuera_Fork/releases/tag/web-packager-v1.0.4)と旧版の配布ZIP・チェックサムを保持します。[1.0.5 Release](https://github.com/epizo12345/emuera_Fork/releases/tag/web-packager-v1.0.5)でゲームなしのツールZIPとチェックサムを配布します。1.0.1の公開履歴は保持します。
+
+大規模ゲーム（AOT `dotnet.native.*.wasm` や `p1b-data/*.zip` が25MiBを超える構成）を無料で配信する場合は、Cloudflare R2へ `rclone sync` し、R2バケットをバインドしたCloudflare Worker 1枚で配信する構成を推奨します（`_framework/` は `immutable`、それ以外の `.html`/`.js`/`.css` は `no-cache` + `ETag`/`304` で更新時のキャッシュ崩れを防止）。具体的な手順と `worker.js` は[使い方](使い方.md)を参照してください。
 
 ## 構成
 

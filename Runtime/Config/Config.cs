@@ -290,7 +290,26 @@ internal static class Config
 
     public static List<KeyValuePair<string, string>> GetFiles(string rootdir, string pattern)
     {
-        return getFiles(rootdir, rootdir, pattern, !SearchSubdirectory, SortWithFilename);
+        var list = getFiles(rootdir, rootdir, pattern, !SearchSubdirectory, SortWithFilename);
+#if WEB_RUNTIME
+        var zipFiles = MinorShift.Emuera.Runtime.Utils.WebZipVirtualFs.GetFiles(rootdir, pattern, !SearchSubdirectory, SortWithFilename);
+        if (zipFiles.Count > 0)
+        {
+            if (list.Count == 0)
+                return zipFiles;
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in list)
+                existing.Add(item.Value);
+            foreach (var item in zipFiles)
+            {
+                if (existing.Add(item.Value))
+                    list.Add(item);
+            }
+            if (SortWithFilename)
+                list.Sort((a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
+        }
+#endif
+        return list;
     }
 
     //KeyValuePair<相対パス, 完全パス>のリストを返す。

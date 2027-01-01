@@ -96,10 +96,18 @@ export function attach(elementId, dotNetRef) {
     if (!records.some(r => r.type === 'childList' || r.target.classList?.contains('game-window-spacer') || r.attributeName === 'data-follow-tail')) return;
     const slot = host.querySelector('.game-window-paint-slot');
     if (records.some(r => r.attributeName === 'data-follow-tail')) binding.followTail = slot?.dataset.followTail === 'true';
-    positionPaint(binding, binding.followTail);
+    if (!binding.paintFrame) {
+      binding.paintFrame = requestAnimationFrame(() => {
+        binding.paintFrame = 0;
+        positionPaint(binding, binding.followTail);
+      });
+    }
   });
   binding.observer.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'data-follow-tail'] });
-  binding.resizeObserver = new ResizeObserver(() => positionPaint(binding, binding.followTail));
+  binding.resizeObserver = new ResizeObserver(() => {
+    positionPaint(binding, binding.followTail);
+    schedule(binding);
+  });
   binding.resizeObserver.observe(host);
   bindings.set(elementId, binding);
   positionPaint(binding, binding.followTail);
@@ -182,5 +190,6 @@ export function detach(elementId) {
   binding.observer.disconnect();
   binding.resizeObserver.disconnect();
   if (binding.frame) cancelAnimationFrame(binding.frame);
+  if (binding.paintFrame) cancelAnimationFrame(binding.paintFrame);
   bindings.delete(elementId);
 }

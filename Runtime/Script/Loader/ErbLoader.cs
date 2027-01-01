@@ -152,6 +152,9 @@ internal sealed class ErbLoader
             // 先に元の列挙順番号(FileIndex)を付け、同名関数の優先順が変わらないようにする。
             // 参照: プロジェクト資料/06_コード案内.md
             var indexedErbFiles = erbFiles.Select((erb, index) => (Erb: erb, FileIndex: index + 1)).ToArray();
+#if WEB_RUNTIME
+            int webLoadedCount = 0;
+#endif
             var task = Task.Run(() => Parallel.ForEach(indexedErbFiles, item =>
             {
                 if (Volatile.Read(ref captureThreadUsage) != 0)
@@ -160,6 +163,17 @@ internal sealed class ErbLoader
                 string filename = erb.Key;
                 string file = erb.Value;
                 loadErb(file, filename, item.FileIndex, isOnlyEvent);
+#if WEB_RUNTIME
+                if (!lazyErbFiles.ContainsKey(filename) && !WebZipVirtualFs.Contains(file))
+                {
+                    try { System.IO.File.Delete(file); } catch { }
+                }
+                int gcMask = WebZipVirtualFs.LowMemoryMode ? 127 : 511;
+                if ((Interlocked.Increment(ref webLoadedCount) & gcMask) == 0)
+                {
+                    GC.Collect();
+                }
+#endif
 #if DEBUG
                 if (displayReport)
                     logQueue.Enqueue(string.Format(LocalizationManager.SystemLine.ElapsedTimeLoad, starttime.ElapsedMilliseconds, filename));
@@ -190,6 +204,10 @@ internal sealed class ErbLoader
             await task;
             source.Cancel();
             PrimaryParseMilliseconds = stageStopwatch.ElapsedMilliseconds;
+#if WEB_RUNTIME
+            GC.Collect();
+            Console.WriteLine($"[MEM] after-erb-primary: {GC.GetTotalMemory(false) / (1024 * 1024)}MB (lazy={lazyErbFileCount}, fb={lazyErbFallbackFileCount})");
+#endif
 
 
             ParserMediator.FlushWarningList();
@@ -450,12 +468,20 @@ internal sealed class ErbLoader
         if (trimmed.StartsWith('[')
             && !trimmed.StartsWith("[[", StringComparison.Ordinal))
             return true;
+#if WEB_RUNTIME
+        if (trimmed.StartsWith("#PRI", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("#LATER", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("#ONLY", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("#SINGLE", StringComparison.OrdinalIgnoreCase))
+            return true;
+#else
         if (trimmed.StartsWith("#FUNCTION", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("#PRI", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("#LATER", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("#ONLY", StringComparison.OrdinalIgnoreCase)
             || trimmed.StartsWith("#SINGLE", StringComparison.OrdinalIgnoreCase))
             return true;
+#endif
         if (!trimmed.StartsWith('@'))
             return false;
         try
@@ -502,6 +528,30 @@ internal sealed class ErbLoader
         }
     }
 
+#if WEB_RUNTIME
+    private static bool IsLazyErbSafeLines(string[] lines, string filename)
+    {
+        try
+        {
+            int fileId = ScriptFileRegistry.GetId(filename);
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                string effectiveLine = line;
+                if (line.Contains("[[", StringComparison.Ordinal))
+                    effectiveLine = Rename.RenameString(line, new ScriptPosition(fileId, i), true);
+                if (IsLazyErbDangerousLine(effectiveLine))
+                    return false;
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+#endif
+
     private bool TryLoadLazyErb(string filepath, string filename, int fileIndex, ConcurrentDictionary<string, byte> isOnlyEvent)
     {
         // [Emuera改修:MEM-13R39 2026-08-22]
@@ -510,19 +560,26 @@ internal sealed class ErbLoader
         // Analysis/DebugはLazyを無効にし、従来のeager loadとpartial/folder reloadを維持する。
         if (!LazyErbPolicy.IsActiveTarget(filepath))
             return false;
+#if !WEB_RUNTIME
         if (!IsLazyErbSafe(filepath))
         {
             Interlocked.Increment(ref lazyErbFallbackFileCount);
             return false;
         }
+#endif
 
         LazyErbFile file = new()
         {
             FilePath = filepath,
             FileName = filename,
             FileIndex = labelDic.RegisterFile(filename, fileIndex),
+#if WEB_RUNTIME
+            Length = WebZipVirtualFs.TryGetLength(filepath, out long zlen) ? zlen : new FileInfo(filepath).Length,
+            LastWriteTimeUtc = WebZipVirtualFs.Contains(filepath) ? DateTime.MinValue : File.GetLastWriteTimeUtc(filepath),
+#else
             Length = new FileInfo(filepath).Length,
             LastWriteTimeUtc = File.GetLastWriteTimeUtc(filepath),
+#endif
             State = LazyErbState.Unloaded,
         };
         if (!BuildLazyIndex(file, isOnlyEvent))
@@ -542,8 +599,13 @@ internal sealed class ErbLoader
         // 起動時は関数/$ labelと#DIM等のmetadataだけを登録し、関数stubのidentityをlabelDicと外部表で固定する。
         // 本文のInstructionLineはhydrateまで作らず、$ labelも既存のGotoLabelLineとして対応付ける。
         using var eReader = new EraStreamReader(Config.Config.UseRenameFile && ParserMediator.RenameDic != null);
+#if WEB_RUNTIME
+        if (!eReader.OpenStreaming(file.FilePath, file.FileName))
+            return false;
+#else
         if (!eReader.OpenOnCache(file.FilePath, file.FileName))
             return false;
+#endif
 
         PPState ppstate = new();
         LogicalLine nextLine = new NullLine();
@@ -554,22 +616,38 @@ internal sealed class ErbLoader
         List<(FunctionLabelLine Label, string Text, ScriptPosition Position)> pendingSharpLines = [];
         bool sharpMetadataAllowed = false;
         CharStream st;
+#if WEB_RUNTIME
+        try
+        {
+#endif
         while ((st = eReader.ReadEnabledLine(ppstate.Disabled)) != null)
         {
             ScriptPosition position = new(eReader.FileId, eReader.LineNo);
             if (st.Current == '[' && st.Next != '[')
             {
+#if WEB_RUNTIME
+                return false;
+#else
                 st.ShiftNext();
                 string token = LexicalAnalyzer.ReadSingleIdentifier(st);
                 LexicalAnalyzer.SkipWhiteSpace(st);
                 string token2 = LexicalAnalyzer.ReadSingleIdentifier(st);
                 ppstate.AddKeyWord(token, token2, position);
                 continue;
+#endif
             }
             if (ppstate.Disabled)
                 continue;
             if (st.Current == '#')
             {
+#if WEB_RUNTIME
+                ReadOnlySpan<char> sharpSpan = st.SubstringROS();
+                if (sharpSpan.StartsWith("#PRI", StringComparison.OrdinalIgnoreCase)
+                    || sharpSpan.StartsWith("#LATER", StringComparison.OrdinalIgnoreCase)
+                    || sharpSpan.StartsWith("#ONLY", StringComparison.OrdinalIgnoreCase)
+                    || sharpSpan.StartsWith("#SINGLE", StringComparison.OrdinalIgnoreCase))
+                    return false;
+#endif
                 if (!sharpMetadataAllowed || lastLine is not FunctionLabelLine funcLine)
                     return false;
                 // [Emuera改修:MEM-13R41I 2026-08-24]
@@ -617,6 +695,13 @@ internal sealed class ErbLoader
                 sharpMetadataAllowed = false;
             }
         }
+#if WEB_RUNTIME
+        }
+        catch
+        {
+            return false;
+        }
+#endif
         ppstate.FileEnd(new ScriptPosition(eReader.FileId, -1));
         lastLine.NextLine = new NullLine();
 
@@ -631,9 +716,15 @@ internal sealed class ErbLoader
 
         foreach ((int line, FunctionLabelLine label) in pendingFunctions)
         {
+#if !WEB_RUNTIME
             file.Functions[line] = label;
+#endif
             RegisterFunctionLabel(label, file.FileIndex, label.Position);
             lazyErbLabels[label] = file;
+#if WEB_RUNTIME
+            // 起動時のWordCollection滞留を防ぎ、WASMリニアメモリのピーク拡張を抑える。
+            ParseLabelWithCatch(label);
+#endif
         }
         foreach ((int line, GotoLabelLine gotoLabel) in pendingGotoLabels)
         {
@@ -661,9 +752,16 @@ internal sealed class ErbLoader
         file.State = LazyErbState.Loading;
         try
         {
+#if WEB_RUNTIME
+            if (!WebZipVirtualFs.Contains(file.FilePath)
+                && (new FileInfo(file.FilePath).Length != file.Length
+                    || File.GetLastWriteTimeUtc(file.FilePath) != file.LastWriteTimeUtc))
+                throw new CodeEE("Lazy対象ERBが起動後に変更されました。コードを再読込してください。");
+#else
             if (new FileInfo(file.FilePath).Length != file.Length
                 || File.GetLastWriteTimeUtc(file.FilePath) != file.LastWriteTimeUtc)
                 throw new CodeEE("Lazy対象ERBが起動後に変更されました。コードを再読込してください。");
+#endif
             if (!HydrateLazyFile(file))
                 throw new CodeEE("Lazy対象ERBのhydrationに失敗しました。");
             file.State = LazyErbState.Loaded;
@@ -712,12 +810,41 @@ internal sealed class ErbLoader
             if (st.Current == '@')
             {
                 LogicalLine parsed = LogicalLineParser.ParseLabelLine(st, position, output);
+#if WEB_RUNTIME
+                if (parsed is not FunctionLabelLine parsedFunc)
+                    return false;
+                if (!file.Functions.TryGetValue(eReader.LineNo, out currentLabel))
+                {
+                    currentLabel = labelDic.GetNonEventLabel(parsedFunc.LabelName);
+                    if (currentLabel == null || !currentLabel.Position.HasValue || currentLabel.Position.Value.LineNo != eReader.LineNo + 1)
+                    {
+                        if (lastLine != null)
+                            links.Add((lastLine, new NullLine()));
+                        lastLine = null;
+                        currentLabel = null;
+                        continue;
+                    }
+                }
+                // 既に単体hydrate済みの関数は上書きせず、未hydrate関数の終端だけNullLineで閉じる。
+                if (!lazyErbLabels.ContainsKey(currentLabel))
+                {
+                    if (lastLine != null)
+                        links.Add((lastLine, new NullLine()));
+                    lastLine = null;
+                    continue;
+                }
+#else
                 if (parsed is not FunctionLabelLine || !file.Functions.TryGetValue(eReader.LineNo, out currentLabel))
                     return false;
+#endif
                 nextLine = currentLabel;
             }
             else if (st.Current == '$')
             {
+#if WEB_RUNTIME
+                if (currentLabel == null || !lazyErbLabels.ContainsKey(currentLabel))
+                    continue;
+#endif
                 LogicalLine parsed = LogicalLineParser.ParseLabelLine(st, position, output);
                 if (parsed is not GotoLabelLine || !file.GotoLabels.TryGetValue(eReader.LineNo, out GotoLabelLine gotoLabel))
                     return false;
@@ -726,6 +853,10 @@ internal sealed class ErbLoader
             }
             else
             {
+#if WEB_RUNTIME
+                if (currentLabel == null || !lazyErbLabels.ContainsKey(currentLabel))
+                    continue;
+#endif
                 nextLine = LogicalLineParser.ParseLine(st, position, output, currentLabel);
                 if (nextLine == null)
                     continue;
@@ -735,9 +866,10 @@ internal sealed class ErbLoader
                 links.Add((lastLine, nextLine));
             lastLine = nextLine;
         }
-        if (lastLine == null)
-            return false;
-        links.Add((lastLine, new NullLine()));
+        if (lastLine != null)
+            links.Add((lastLine, new NullLine()));
+        if (links.Count == 0)
+            return true;
         foreach ((LogicalLine from, LogicalLine to) in links)
             from.NextLine = to;
         foreach ((GotoLabelLine label, FunctionLabelLine parent) in gotoParents)
@@ -764,6 +896,117 @@ internal sealed class ErbLoader
         && label is not InvalidLabelLine
         && !label.IsError;
 
+#if WEB_RUNTIME
+    private int webLazyHydrationCount;
+    private int webLazyFullFileFallbackCount;
+
+    private bool EnsureSingleLazyFunctionLoaded(FunctionLabelLine targetLabel)
+    {
+        if (!lazyErbLabels.TryGetValue(targetLabel, out LazyErbFile file))
+            return true;
+        if (file.State == LazyErbState.Loaded)
+            return true;
+        if (!targetLabel.Position.HasValue)
+        {
+            webLazyFullFileFallbackCount++;
+            return EnsureLazyLoaded(targetLabel);
+        }
+
+        // ScriptPosition.LineNo は 1-based (srcLineNo + 1)、EraStreamReader.LineNo は 0-based。
+        int targetLineNo = targetLabel.Position.Value.LineNo - 1;
+        try
+        {
+            using var eReader = new EraStreamReader(Config.Config.UseRenameFile && ParserMediator.RenameDic != null);
+            if (WebZipVirtualFs.TryReadFunctionSlice(file.FilePath, targetLineNo, Config.Config.Encode, out string[] sliceLines))
+            {
+                eReader.OpenSlice(file.FilePath, file.FileName, sliceLines, targetLineNo);
+            }
+            else if (!eReader.OpenDirect(file.FilePath, file.FileName, false))
+            {
+                return false;
+            }
+
+            LogicalLine lastLine = null;
+            bool inTarget = false;
+            CharStream st;
+            List<(LogicalLine From, LogicalLine To)> links = [];
+            List<(GotoLabelLine Label, FunctionLabelLine Parent)> gotoParents = [];
+
+            while ((st = eReader.ReadEnabledLine(false)) != null)
+            {
+                if (!inTarget)
+                {
+                    if (eReader.LineNo < targetLineNo)
+                        continue;
+                    if (eReader.LineNo > targetLineNo || st.Current != '@')
+                    {
+                        webLazyFullFileFallbackCount++;
+                        return EnsureLazyLoaded(targetLabel);
+                    }
+                    inTarget = true;
+                    lastLine = targetLabel;
+                    continue;
+                }
+
+                if (st.Current == '@')
+                    break;
+                if (st.Current == '#')
+                    continue;
+
+                ScriptPosition position = new(eReader.FileId, eReader.LineNo);
+                LogicalLine nextLine;
+                if (st.Current == '$')
+                {
+                    LogicalLine parsed = LogicalLineParser.ParseLabelLine(st, position, output);
+                    if (parsed is not GotoLabelLine || !file.GotoLabels.TryGetValue(eReader.LineNo, out GotoLabelLine gotoLabel))
+                    {
+                        webLazyFullFileFallbackCount++;
+                        return EnsureLazyLoaded(targetLabel);
+                    }
+                    nextLine = gotoLabel;
+                    gotoParents.Add((gotoLabel, targetLabel));
+                }
+                else
+                {
+                    nextLine = LogicalLineParser.ParseLine(st, position, output, targetLabel);
+                    if (nextLine == null)
+                        continue;
+                    nextLine.ParentLabelLine = targetLabel;
+                }
+
+                links.Add((lastLine, nextLine));
+                lastLine = nextLine;
+            }
+
+            if (!inTarget || lastLine == null)
+            {
+                webLazyFullFileFallbackCount++;
+                return EnsureLazyLoaded(targetLabel);
+            }
+
+            links.Add((lastLine, new NullLine()));
+            foreach ((LogicalLine from, LogicalLine to) in links)
+                from.NextLine = to;
+            foreach ((GotoLabelLine gLabel, FunctionLabelLine parent) in gotoParents)
+                gLabel.ParentLabelLine = parent;
+
+            int count = ++webLazyHydrationCount;
+            if (WebZipVirtualFs.LowMemoryMode && (count & 63) == 0)
+            {
+                GC.Collect();
+                if ((count & 255) == 0)
+                    Console.WriteLine($"[MEM] lazy-fn: count={count} fb={webLazyFullFileFallbackCount} mem={GC.GetTotalMemory(false) / (1024 * 1024)}MB last=@{targetLabel.LabelName}");
+            }
+            return true;
+        }
+        catch (Exception e)
+        {
+            ParserMediator.Warn(e.Message, targetLabel, 2, true, false);
+            return false;
+        }
+    }
+#endif
+
     internal bool EnsureFunctionReady(FunctionLabelLine label)
     {
         if (label.IsError)
@@ -771,7 +1014,11 @@ internal sealed class ErbLoader
 
         if (lazyErbLabels.ContainsKey(label))
         {
+#if WEB_RUNTIME
+            if (!EnsureSingleLazyFunctionLoaded(label))
+#else
             if (!EnsureLazyLoaded(label))
+#endif
             {
                 ParserMediator.FlushWarningList();
                 return false;
@@ -1044,10 +1291,17 @@ internal sealed class ErbLoader
             parentProcess.SetParallelScanning(true);
             try
             {
+#if WEB_RUNTIME
+                int parsedArgCount = 0;
+#endif
                 Parallel.ForEach(labelList, label =>
                 {
                     NoteScriptParseThread();
                     ParseLabelWithCatch(label);
+#if WEB_RUNTIME
+                    if ((Interlocked.Increment(ref parsedArgCount) & 4095) == 0)
+                        GC.Collect();
+#endif
                 });
             }
             finally

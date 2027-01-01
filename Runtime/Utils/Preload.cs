@@ -40,7 +40,14 @@ static partial class Preload
 
     internal static string[] ReadFileLines(string path, bool checkUtf8Bom)
     {
+#if WEB_RUNTIME
+        byte[] rawBytes = WebZipVirtualFs.TryReadAllBytes(path, out var zipBytes)
+            ? zipBytes
+            : File.ReadAllBytes(path);
+        var bytes = rawBytes.AsSpan();
+#else
         var bytes = File.ReadAllBytes(path).AsSpan();
+#endif
         if (bytes.IsEmpty)
             return [""];
 

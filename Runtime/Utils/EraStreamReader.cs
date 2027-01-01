@@ -36,6 +36,10 @@ internal sealed partial class EraStreamReader : IDisposable
 #endif
     int curNo;
     int nextNo = 1;
+#if WEB_RUNTIME
+    int lineOffset;
+    StreamReader _streamReader;
+#endif
     string[] _fileLines;
     // [Emuera改修:MEM-13R34 2026-08-22]
     // ReadEnabledLineの返却先はsource/offsetだけを保持し、次のReadまでCharStreamをescapeさせないため、reader単位で再利用する。
@@ -92,6 +96,45 @@ internal sealed partial class EraStreamReader : IDisposable
         return true;
     }
 
+#if WEB_RUNTIME
+    internal bool OpenSlice(string path, string name, string[] lines, int startLineNo)
+    {
+        filepath = path;
+        filename = name;
+        fileId = ScriptFileRegistry.GetId(filename);
+        curNo = 0;
+        nextNo = 0;
+        lineOffset = startLineNo;
+        _fileLines = lines;
+        return true;
+    }
+
+    internal bool OpenStreaming(string path, string name)
+    {
+        filepath = path;
+        filename = name;
+        fileId = ScriptFileRegistry.GetId(filename);
+        curNo = 0;
+        nextNo = 0;
+        lineOffset = 0;
+        try
+        {
+            if (WebZipVirtualFs.TryOpenStreamReader(path, Config.Encode, out var zipReader))
+            {
+                _streamReader = zipReader;
+                return true;
+            }
+            _streamReader = new StreamReader(File.OpenRead(path), Config.Encode, detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: false);
+            return true;
+        }
+        catch
+        {
+            this.Dispose();
+            return false;
+        }
+    }
+#endif
+
     public bool OpenOnCache(string path)
     {
         return OpenOnCache(path, Path.GetFileName(path));
@@ -103,9 +146,15 @@ internal sealed partial class EraStreamReader : IDisposable
         // [Emuera改修:MEM-13R40 2026-08-23]
         // R40でPreloadから明示的にskipしたactive Lazy ERBだけがcache missからdirect readへ進む。
         // 非targetのcache missは従来のGetFileLines契約を維持し、KeyNotFound等を隠さない。
-        if (!Preload.TryGetFileLines(path, out string[] cachedLines)
-            && LazyErbPolicy.IsActiveTarget(path))
+        if (!Preload.TryGetFileLines(path, out string[] cachedLines))
+        {
+#if WEB_RUNTIME
             return OpenDirect(path, name, true);
+#else
+            if (LazyErbPolicy.IsActiveTarget(path))
+                return OpenDirect(path, name, true);
+#endif
+        }
         filepath = path.ToString();
         filename = name.ToString();
         fileId = ScriptFileRegistry.GetId(filename);
@@ -119,6 +168,15 @@ internal sealed partial class EraStreamReader : IDisposable
     {
         string ret = null;
         curNo = nextNo;
+#if WEB_RUNTIME
+        if (_streamReader != null)
+        {
+            ret = _streamReader.ReadLine();
+            if (ret != null)
+                nextNo++;
+            return ret;
+        }
+#endif
         if (_fileLines.Length > curNo)
         {
             ret = _fileLines[curNo];
@@ -177,11 +235,11 @@ internal sealed partial class EraStreamReader : IDisposable
             if (!disabled)
             {
                 if (st.Current == '}')
-                    throw new CodeEE(LocalizationManager.Error.UnexpectedContinuationEnd, new ScriptPosition(fileId, curNo));
+                    throw new CodeEE(LocalizationManager.Error.UnexpectedContinuationEnd, new ScriptPosition(fileId, LineNo));
                 if (st.Current == '{')
                 {
                     if (line.Trim() != "{")
-                        throw new CodeEE(LocalizationManager.Error.CharacterAfterContinuation, new ScriptPosition(fileId, curNo));
+                        throw new CodeEE(LocalizationManager.Error.CharacterAfterContinuation, new ScriptPosition(fileId, LineNo));
                     break;
                 }
             }
@@ -194,7 +252,7 @@ internal sealed partial class EraStreamReader : IDisposable
             line = ReadLine();
             if (line == null)
             {
-                throw new CodeEE(LocalizationManager.Error.NotCloseLineContinuation, new ScriptPosition(fileId, curNo));
+                throw new CodeEE(LocalizationManager.Error.NotCloseLineContinuation, new ScriptPosition(fileId, LineNo));
             }
 
             if (useRename)
@@ -207,7 +265,7 @@ internal sealed partial class EraStreamReader : IDisposable
                 if (test[0] == '}')
                 {
                     if (!test.TrimEnd().SequenceEqual("}"))
-                        throw new CodeEE(LocalizationManager.Error.CharacterAfterContinuationEnd, new ScriptPosition(fileId, curNo));
+                        throw new CodeEE(LocalizationManager.Error.CharacterAfterContinuationEnd, new ScriptPosition(fileId, LineNo));
                     break;
                 }
                 //行連結文字なら1字でないとおかしい、というか、こうしないとFORMの数値変数処理が誤爆する。
@@ -215,7 +273,7 @@ internal sealed partial class EraStreamReader : IDisposable
                 //A}
                 //みたいなどうしようもないコードは知ったこっちゃない
                 if (test.SequenceEqual("{"))
-                    throw new CodeEE(LocalizationManager.Error.UnexpectedContinuation, new ScriptPosition(fileId, curNo));
+                    throw new CodeEE(LocalizationManager.Error.UnexpectedContinuation, new ScriptPosition(fileId, LineNo));
             }
             b.Append(line);
             b.Append(' ');
@@ -229,7 +287,11 @@ internal sealed partial class EraStreamReader : IDisposable
     /// 直前に読んだ行の行番号
     /// </summary>
     public int LineNo
+#if WEB_RUNTIME
+    { get { return curNo + lineOffset; } }
+#else
     { get { return curNo; } }
+#endif
     public string Filename
     {
         get
@@ -260,6 +322,10 @@ internal sealed partial class EraStreamReader : IDisposable
         reusableCharStream = null;
         disposed = true;
         _fileLines = null;
+#if WEB_RUNTIME
+        _streamReader?.Dispose();
+        _streamReader = null;
+#endif
     }
 
     #endregion

@@ -13,12 +13,20 @@ internal static class LazyErbPolicy
     // Enabled=falseはLazy全体を止める完全なsafety switchとし、Debug/Analysisは従来どおり強制eagerにする。
     // 設定はDataDir相対だが、実際の対象はERB配下だけに限定し、ERB root自身も誤記による全ERB対象化を避けて拒否する。
     internal static bool IsEnabledForCurrentMode =>
+#if WEB_RUNTIME
+        !Program.DebugMode
+        && !Program.AnalysisMode
+            && RuntimeConfig.IgnoreUncalledFunction
+            && !RuntimeConfig.NeedReduceArgumentOnLoad
+            && RuntimeConfig.FunctionNotCalledWarning == DisplayWarningFlag.IGNORE;
+#else
         JSONConfig.Game?.LazyErb?.Enabled == true
         && !Program.DebugMode
         && !Program.AnalysisMode
             && RuntimeConfig.IgnoreUncalledFunction
             && !RuntimeConfig.NeedReduceArgumentOnLoad
             && RuntimeConfig.FunctionNotCalledWarning == DisplayWarningFlag.IGNORE;
+#endif
 
     internal static bool IsConfiguredTargetPath(string path)
     {
@@ -30,12 +38,18 @@ internal static class LazyErbPolicy
             string fullPath = NormalizePath(path, erbRoot);
             if (fullPath == null)
                 return false;
-
+#if WEB_RUNTIME
+            // On WebAssembly (4GB iOS Safari), eagerly parsing all ERB files into ASTs at startup
+            // exceeds browser tab memory limits. Treat all ERB files as LazyErb candidates;
+            // IsLazyErbSafe() automatically falls back to eager loading for #FUNCTION/EVENT/preprocessor files.
+            return true;
+#else
             foreach (string configuredDirectory in GetConfiguredDirectories(erbRoot))
             {
                 if (IsWithin(fullPath, configuredDirectory))
                     return true;
             }
+#endif
         }
         catch
         {

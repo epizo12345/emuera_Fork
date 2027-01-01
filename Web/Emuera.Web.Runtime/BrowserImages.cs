@@ -8,16 +8,105 @@ namespace MinorShift.Emuera.UI.Game.Image;
 internal abstract class AbstractImage : IDisposable
 {
     public const int MAX_IMAGESIZE = 8192;
-    public SKImage? Image { get; protected set; }
+    public virtual SKImage? Image { get; protected set; }
+    internal virtual int PixelWidth => Image?.Width ?? 0;
+    internal virtual int PixelHeight => Image?.Height ?? 0;
     public abstract bool IsCreated { get; }
     public virtual void Dispose() { Image?.Dispose(); Image = null; }
 }
 
 internal sealed class ConstImage(string name) : AbstractImage
 {
+    private const int MaxCachedLazyImages = 16;
+    private static readonly object LazyCacheLock = new();
+    private static readonly LinkedList<ConstImage> LazyCacheLru = new();
+
+    private string? lazyPath;
+    private int lazyWidth;
+    private int lazyHeight;
+    private LinkedListNode<ConstImage>? lruNode;
+
     public string Name { get; } = name;
-    public void CreateFrom(SKImage image) => Image = image;
-    public override bool IsCreated => Image is not null;
+
+    public void CreateFrom(SKImage image) => base.Image = image;
+
+    internal void CreateLazy(string path, int width, int height)
+    {
+        lazyPath = path;
+        lazyWidth = width;
+        lazyHeight = height;
+    }
+
+    internal override int PixelWidth => lazyPath is not null ? lazyWidth : (base.Image?.Width ?? 0);
+    internal override int PixelHeight => lazyPath is not null ? lazyHeight : (base.Image?.Height ?? 0);
+
+    public override SKImage? Image
+    {
+        get
+        {
+            var img = base.Image;
+            if (img is not null || lazyPath is null)
+                return img;
+
+            lock (LazyCacheLock)
+            {
+                img = base.Image;
+                if (img is not null)
+                    return img;
+
+                if (MinorShift.Emuera.Runtime.Utils.WebZipVirtualFs.TryReadAllBytes(lazyPath, out byte[] zipBytes))
+                    img = SKImage.FromEncodedData(zipBytes);
+                else
+                    img = SKImage.FromEncodedData(lazyPath);
+                if (img is null)
+                    return null;
+
+                base.Image = img;
+                lruNode = LazyCacheLru.AddLast(this);
+                while (LazyCacheLru.Count > MaxCachedLazyImages)
+                {
+                    var oldest = LazyCacheLru.First;
+                    if (oldest is null || oldest.Value == this)
+                        break;
+                    LazyCacheLru.RemoveFirst();
+                    var victim = oldest.Value;
+                    victim.lruNode = null;
+                    var victimImg = victim.baseImageForEvict();
+                    victimImg?.Dispose();
+                }
+                return img;
+            }
+        }
+        protected set => base.Image = value;
+    }
+
+    private SKImage? baseImageForEvict()
+    {
+        var img = base.Image;
+        base.Image = null;
+        return img;
+    }
+
+    public override bool IsCreated => base.Image is not null || lazyPath is not null;
+
+    public override void Dispose()
+    {
+        lock (LazyCacheLock)
+        {
+            if (lruNode is not null)
+            {
+                LazyCacheLru.Remove(lruNode);
+                lruNode = null;
+            }
+        }
+        lazyPath = null;
+        var img = base.Image;
+        if (img is not null)
+        {
+            base.Image = null;
+            img.Dispose();
+        }
+    }
 }
 
 internal abstract class ASprite : IDisposable

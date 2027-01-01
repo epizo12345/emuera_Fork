@@ -697,6 +697,10 @@ internal sealed partial class Process(EmueraConsole view)
             profile?.CompletePhase("resources");
             // [Emuera改修:MEASURE-01] 起動時間を区間別に調べる目印。通常版では空処理。
             PerformanceMetrics.MarkStartup("ResourcesPrepared");
+#if WEB_RUNTIME
+            GC.Collect();
+            Console.WriteLine($"[MEM] after-resources: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+#endif
 
 
             logWriter.WriteLine($"Proc:Init:KeyMacro:Start {stopWatch.ElapsedMilliseconds}ms");
@@ -785,6 +789,19 @@ internal sealed partial class Process(EmueraConsole view)
             logWriter.WriteLine($"Proc:Init:EtcCSV:End {stopWatch.ElapsedMilliseconds}ms");
             profile?.CompletePhase("other-csv");
             PerformanceMetrics.MarkStartup("CsvLoaded"); // CSV読込完了の目印
+#if WEB_RUNTIME
+            try
+            {
+                foreach (string csvPath in Directory.EnumerateFiles(Program.CsvDir, "*", SearchOption.AllDirectories))
+                {
+                    if (!string.Equals(Path.GetFileName(csvPath), "GAMEBASE.CSV", StringComparison.OrdinalIgnoreCase))
+                        File.Delete(csvPath);
+                }
+            }
+            catch { }
+            GC.Collect();
+            Console.WriteLine($"[MEM] after-csv: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+#endif
 
 
             vEvaluator = new VariableEvaluator(gamebase, constant);
@@ -819,6 +836,10 @@ internal sealed partial class Process(EmueraConsole view)
             logWriter.WriteLine($"Proc:Init:ERH:End {stopWatch.ElapsedMilliseconds}ms");
             profile?.CompletePhase("erh");
             PerformanceMetrics.MarkStartup("ErhLoaded"); // ERH読込完了の目印
+#if WEB_RUNTIME
+            GC.Collect();
+            Console.WriteLine($"[MEM] after-erh: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+#endif
 
 
             //TODO:ユーザー定義変数用のcsvの適用
@@ -848,6 +869,10 @@ internal sealed partial class Process(EmueraConsole view)
                 return false;
 
             profile?.CompletePhase("erb");
+#if WEB_RUNTIME
+            GC.Collect();
+            Console.WriteLine($"[MEM] after-erb: {GC.GetTotalMemory(false) / (1024 * 1024)}MB");
+#endif
 
 #if !WEB_RUNTIME
             SQL.SetUpTempDB();
