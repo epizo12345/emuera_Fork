@@ -1,5 +1,15 @@
 # Emuera Web Packager — 更新履歴
 
+## 1.0.15 — 省メモリ化・早送り・テンキー・ZIPセーブ一括移行
+
+- WebAssemblyランタイムのメモリ使用量を削減（`WebZipVirtualFs` のストリーミング読み込み・単一パス `BuildLazyIndex`・`LowMemoryMode` によるPC向けGC抑制・画像16件LRUキャッシュ）。
+- `{ ... }` 継続行を含むERB関数の遅延読み込みスライス切り出し不具合を修正。
+- タイトル復帰後に画面上半分が描画されない不具合を修正（`display-window.js` の `ResizeObserver` 同期＋`ReturnToTitle` 時の表示領域リセット）。
+- タッチ端末・Web版向けUIを追加：ツールバー「早送り」（右クリック／ESC相当）、ON/OFF切替式の大型フローティングテンキー（`0`〜`9`・`Enter`・`BS`・`C`・`-`・左右配置切替・ヘッダー早送り・`ONEINPUT`即送信）、「セーブ管理」のまとめてZIP書き出し／ZIPのまま一括取り込み（iPad向けファイル選択緩和）。
+- ダークボタン視認性・タッチドラッグ閾値緩和・`positionLockedButtons` バッチ計測・IndexedDB `durability: 'relaxed'`・`MutationObserver` の `rAF` 集約・汎用PWAマニフェストを本体へ統合。
+- `使い方.md` / `README.md` に Cloudflare R2 + Worker による無料公開手順を追記。
+- Runtime UX16-08-RC3-Compat114。
+
 ## 1.0.14 — BINPUT／BINPUTS
 
 - 新しい命令`BINPUT`／`BINPUTS`に対応（MAIN版から移植）。引数とRESULT／RESULTSは`INPUT`／`INPUTS`と同じで、今押せるボタンの値だけを受け付けます。ShinEraTenseiP 0.6.3が使っており、1.0.13以前のRuntimeでは起動時にエラーになっていました。
